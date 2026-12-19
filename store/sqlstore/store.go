@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	mssql "github.com/denisenkom/go-mssqldb"
 	"go.mau.fi/util/dbutil"
@@ -621,12 +622,38 @@ func ManagePutMessageSecret(ctx context.Context, logger waLog.Logger) {
 func singlePutMessageSecret(ctx context.Context, update putMessageSecretUpdate) (err error) {
 	update.sqlStore.mutex.Lock()
 	defer update.sqlStore.mutex.Unlock()
+	chat := update.chat.ToNonAD()
+	sender := update.sender.ToNonAD()
 	if update.sqlStore.db.Dialect == dbutil.MSSQL {
-		_, err = update.sqlStore.db.Exec(ctx, mssqlPutMsgSecret, update.sqlStore.JID, update.chat.ToNonAD(), update.sender.ToNonAD(), update.id, update.secret)
+		_, err = update.sqlStore.db.Exec(ctx, mssqlPutMsgSecret,
+			mssqlMessageSecretKey(update.sqlStore.JID),
+			mssqlMessageSecretJID(chat),
+			mssqlMessageSecretJID(sender),
+			mssqlMessageSecretKey(update.id),
+			update.secret,
+		)
 		return
 	}
-	_, err = update.sqlStore.db.Exec(ctx, sqlitePutMsgSecret, update.sqlStore.JID, update.chat.ToNonAD(), update.sender.ToNonAD(), update.id, update.secret)
+	_, err = update.sqlStore.db.Exec(ctx, sqlitePutMsgSecret, update.sqlStore.JID, chat, sender, update.id, update.secret)
 	return
+}
+
+func mssqlMessageSecretJID(jid types.JID) any {
+	if jid.Server == "" {
+		return nil
+	}
+	return mssqlMessageSecretKey(jid.String())
+}
+
+func mssqlMessageSecretKey(value string) any {
+	// Match the VARCHAR index keys for ASCII identifiers. Keep the driver's
+	// Unicode encoding for other values so SQL Server handles code-page conversion.
+	for i := 0; i < len(value); i++ {
+		if value[i] >= utf8.RuneSelf {
+			return value
+		}
+	}
+	return mssql.VarChar(value)
 }
 
 var _ store.AllSessionSpecificStores = (*SQLStore)(nil)
